@@ -1128,7 +1128,7 @@ body.has-save-bar {
       </div>
     <?php endif; ?>
 
-    <form method="get" action="" class="controls">
+    <form id="period-form" method="get" action="" class="controls">
       <div class="field">
         <label for="year-input">年</label>
         <input
@@ -1156,7 +1156,7 @@ body.has-save-bar {
 
       <button type="submit" class="btn btn-primary">表示</button>
 
-      <a class="btn btn-secondary" href="?year=<?php echo e(date('Y')); ?>&month=<?php echo e(date('n')); ?>">
+      <a id="this-month-link" class="btn btn-secondary" href="?year=<?php echo e(date('Y')); ?>&month=<?php echo e(date('n')); ?>">
         今月へ
       </a>
     </form>
@@ -1271,6 +1271,7 @@ body.has-save-bar {
                       <input
                         type="checkbox"
                         name="<?php echo e($fieldName); ?>"
+                        data-date="<?php echo e($row['date']); ?>" data-person="<?php echo e($personId); ?>"
                         value="1"
                         aria-label="<?php echo e($row['title'] . ' / ' . $personName); ?>"
                         <?php echo $checked ? 'checked="checked"' : ''; ?>
@@ -1286,12 +1287,12 @@ body.has-save-bar {
 
       <div class="save-bar">
         <button type="submit" class="btn btn-primary">保存</button>
-        <span class="muted">チェック後、必ず保存してください。</span>
+        <span class="muted" id="save-status">チェック後、必ず保存してください。</span>
       </div>
     </section>
   </form>
 
-  <section class="card summary-card">
+  <section class="card summary-card" data-pay-start="<?php echo e($payStart->format('Y-m-d')); ?>" data-pay-end="<?php echo e($payEnd->format('Y-m-d')); ?>">
     <h2>出勤回数</h2>
 
     <div class="table-wrap">
@@ -1313,11 +1314,11 @@ body.has-save-bar {
                 <?php echo e($personName); ?>
               </th>
 
-              <td>
+              <td data-summary-total="<?php echo e($personId); ?>">
                 <?php echo isset($counts[$personId]) ? e($counts[$personId]) : 0; ?>
               </td>
 
-              <td>
+              <td data-summary-period="<?php echo e($personId); ?>">
                 <?php echo isset($periodCounts[$personId]) ? e($periodCounts[$personId]) : 0; ?>
               </td>
             </tr>
@@ -1333,27 +1334,142 @@ body.has-save-bar {
 (function () {
   "use strict";
 
-  var form = document.getElementById("attendance-form");
   var hasChanges = false;
+  var navigating = false;
+
+  function snapshotScroll() {
+    var wraps = Array.prototype.slice.call(document.querySelectorAll(".table-wrap")).map(function (w) {
+      return w.scrollLeft;
+    });
+    return { y: window.scrollY || 0, wraps: wraps };
+  }
+
+  function restoreScroll(snap) {
+    if (!snap) return;
+    var wraps = document.querySelectorAll(".table-wrap");
+    snap.wraps.forEach(function (v, i) {
+      if (wraps[i]) wraps[i].scrollLeft = v;
+    });
+    window.scrollTo(0, snap.y);
+  }
+
+  function setSaveStatus(text) {
+    var el = document.getElementById("save-status");
+    if (el && text) el.textContent = text;
+  }
+
+  // チェックの付け外しに合わせて、出勤回数をその場で再計算する（保存は従来どおり保存ボタン）
+  function updateCounts() {
+    var summary = document.querySelector(".summary-card");
+    if (!summary) return;
+    var payStart = summary.getAttribute("data-pay-start") || "";
+    var payEnd = summary.getAttribute("data-pay-end") || "";
+    var totals = {};
+    var periods = {};
+    document.querySelectorAll('#attendance-form input[type="checkbox"][data-person]').forEach(function (cb) {
+      var pid = cb.getAttribute("data-person");
+      if (!(pid in totals)) { totals[pid] = 0; periods[pid] = 0; }
+      if (cb.checked) {
+        totals[pid]++;
+        var d = cb.getAttribute("data-date") || "";
+        if (payStart && payEnd && d >= payStart && d <= payEnd) periods[pid]++;
+      }
+    });
+    Object.keys(totals).forEach(function (pid) {
+      var t = document.querySelector('[data-summary-total="' + pid + '"]');
+      if (t) t.textContent = String(totals[pid]);
+      var p = document.querySelector('[data-summary-period="' + pid + '"]');
+      if (p) p.textContent = String(periods[pid]);
+    });
+  }
+
+  // 取得したHTMLの .app だけを差し替える。ページ全体のリロードはしない
+  function loadInPlace(url, fetchOptions, push) {
+    if (navigating) return Promise.resolve(false);
+    navigating = true;
+    var isPost = fetchOptions && fetchOptions.method === "POST";
+    return fetch(url, Object.assign({ credentials: "same-origin", headers: { "X-Requested-With": "fetch" } }, fetchOptions || {}))
+      .then(function (res) {
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        return res.text().then(function (htmlText) { return { htmlText: htmlText, finalUrl: res.url || url }; });
+      })
+      .then(function (result) {
+        var doc = new DOMParser().parseFromString(result.htmlText, "text/html");
+        var newApp = doc.querySelector(".app");
+        var oldApp = document.querySelector(".app");
+        if (!newApp || !oldApp) throw new Error("app not found");
+        var alertEl = doc.querySelector(".alert");
+        var alertText = alertEl ? alertEl.textContent.trim() : "";
+        var snap = snapshotScroll();
+        oldApp.innerHTML = newApp.innerHTML;
+        if (doc.title) document.title = doc.title;
+        restoreScroll(snap);
+        hasChanges = false;
+        if (isPost && alertText) setSaveStatus(alertText);
+        if (push) {
+          try { history.pushState(null, "", result.finalUrl); } catch (e) {}
+        }
+        return true;
+      })
+      .catch(function () { return false; })
+      .then(function (ok) { navigating = false; return ok; });
+  }
+
+  function buildGetUrl(form) {
+    var params = new URLSearchParams(new FormData(form)).toString();
+    var base = form.getAttribute("action") || window.location.pathname;
+    return base + "?" + params;
+  }
+
+  function setBusy(form, text) {
+    if (!form) return;
+    var btn = form.querySelector('button[type="submit"]');
+    if (btn && !btn.disabled) {
+      btn.disabled = true;
+      btn.textContent = text;
+    }
+  }
 
   document.addEventListener("change", function (event) {
     if (event.target && event.target.type === "checkbox") {
       hasChanges = true;
+      setSaveStatus("未保存の変更があります。保存を押してください。");
+      updateCounts();
     }
   });
 
-  if (form) {
-    form.addEventListener("submit", function () {
-      hasChanges = false;
-
-      var submitButton = form.querySelector('button[type="submit"]');
-
-      if (submitButton && !submitButton.disabled) {
-        submitButton.disabled = true;
-        submitButton.textContent = "保存中...";
+  // 表示フォーム（GET）と保存フォーム（POST）はどちらも割り込んで非同期に処理する
+  // 差し替え後も効くよう、フォームではなく document 側で受ける
+  document.addEventListener("submit", function (event) {
+    var form = event.target;
+    if (!form || (form.id !== "attendance-form" && form.id !== "period-form")) return;
+    event.preventDefault();
+    var isSave = form.id === "attendance-form";
+    if (!isSave && hasChanges && !window.confirm("保存していない変更があります。破棄して表示を切り替えますか？")) return;
+    setBusy(form, isSave ? "保存中..." : "読み込み中...");
+    var url = isSave ? (form.getAttribute("action") || window.location.href) : buildGetUrl(form);
+    var opts = isSave ? { method: "POST", body: new FormData(form) } : { method: "GET" };
+    loadInPlace(url, opts, !isSave).then(function (ok) {
+      if (!ok) {
+        // 非同期が使えない環境では従来どおり通常送信にフォールバック
+        if (isSave) { form.submit(); } else { window.location.href = url; }
       }
     });
-  }
+  });
+
+  document.addEventListener("click", function (event) {
+    var a = event.target && event.target.closest ? event.target.closest("#this-month-link") : null;
+    if (!a) return;
+    event.preventDefault();
+    if (hasChanges && !window.confirm("保存していない変更があります。破棄して今月へ移動しますか？")) return;
+    loadInPlace(a.href, { method: "GET" }, true).then(function (ok) {
+      if (!ok) window.location.href = a.href;
+    });
+  });
+
+  window.addEventListener("popstate", function () {
+    loadInPlace(window.location.href, { method: "GET" }, false);
+  });
 
   window.addEventListener("beforeunload", function (event) {
     if (hasChanges) {
