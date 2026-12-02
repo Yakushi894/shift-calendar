@@ -2,6 +2,7 @@
 declare(strict_types=1);
 error_reporting(E_ALL);
 ini_set('display_errors', '1');
+date_default_timezone_set('Asia/Tokyo');
 
 /* =====================================================================
  * カレンダー出勤集計アプリ（単一ファイル / 外部ライブラリ不要 / PHP 7.4〜8.x）
@@ -67,14 +68,14 @@ function nthWeekdayOfMonth(int $year, int $month, int $weekday, int $nth): DateT
 /** API失敗時の内蔵フォールバック（2022〜2035年の概算） */
 function fallbackHolidays(int $year, array &$warnings): array
 {
-    // [year => [春分, 秋分]]（秋分の日のみ祝日として使用。春分は参考値）
+    // [year => [春分, 秋分]]
     $equinox = [
         2022 => ['03-21', '09-23'], 2023 => ['03-21', '09-23'],
         2024 => ['03-20', '09-22'], 2025 => ['03-20', '09-23'],
         2026 => ['03-20', '09-23'], 2027 => ['03-21', '09-23'],
-        2028 => ['03-20', '09-22'], 2029 => ['03-20', '09-22'],
+        2028 => ['03-20', '09-22'], 2029 => ['03-20', '09-23'],
         2030 => ['03-20', '09-23'], 2031 => ['03-21', '09-23'],
-        2032 => ['03-20', '09-22'], 2033 => ['03-20', '09-22'],
+        2032 => ['03-20', '09-22'], 2033 => ['03-20', '09-23'],
         2034 => ['03-20', '09-23'], 2035 => ['03-21', '09-23'],
     ];
     if (!isset($equinox[$year])) {
@@ -90,16 +91,27 @@ function fallbackHolidays(int $year, array &$warnings): array
     $put(ymd(nthWeekdayOfMonth($year, 1, 1, 2)), '成人の日');
     $put($year . '-02-11', '建国記念の日');
     $put($year . '-02-23', '天皇誕生日');
+    $put($year . '-' . $equinox[$year][0], '春分の日');
     $put($year . '-04-29', '昭和の日');
     $put($year . '-05-03', '憲法記念日');
     $put($year . '-05-04', 'みどりの日');
     $put($year . '-05-05', 'こどもの日');
+    $put(ymd(nthWeekdayOfMonth($year, 7, 1, 3)), '海の日');
     $put($year . '-08-11', '山の日');
     $put(ymd(nthWeekdayOfMonth($year, 9, 1, 3)), '敬老の日');
     $put($year . '-' . $equinox[$year][1], '秋分の日');
     $put(ymd(nthWeekdayOfMonth($year, 10, 1, 2)), 'スポーツの日');
     $put($year . '-11-03', '文化の日');
     $put($year . '-11-23', '勤労感謝の日');
+
+    // 国民の休日: 祝日に挟まれた平日（日曜は元々休日のため対象外）
+    foreach (array_keys($hol) as $date) {
+        $mid = (new DateTimeImmutable($date))->modify('+1 day');
+        $next = $mid->modify('+1 day');
+        if (!isset($hol[ymd($mid)]) && isset($hol[ymd($next)]) && (int)$mid->format('w') !== 0) {
+            $hol[ymd($mid)] = '国民の休日';
+        }
+    }
 
     // 振替休日: 祝日が日曜 → 以後の非日曜・非祝日
     $result = $hol;
@@ -205,7 +217,8 @@ function dayUrl(string $date, string $ym, array $wdSet, array $overrides, array 
 
 function inputYearMonth(array $get, DateTimeImmutable $today): string
 {
-    $ym = (string)($get['ym'] ?? $today->format('Y-m'));
+    $rawYm = $get['ym'] ?? null;
+    $ym = is_string($rawYm) ? $rawYm : $today->format('Y-m');
     return preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', $ym) ? $ym : $today->format('Y-m');
 }
 
@@ -820,6 +833,7 @@ body.is-loading{cursor:progress}
     if (!ev.target || !ev.target.closest) return;
     var a = ev.target.closest("a.mark, .nav a");
     if (!a) return;
+    if (ev.button !== 0 || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey) return;
     ev.preventDefault();
     var url = a.href;
     loadInPlace(url, true).then(function (ok) {
@@ -829,7 +843,9 @@ body.is-loading{cursor:progress}
 
   // ブラウザの戻る／進むでもその場で切り替える
   window.addEventListener("popstate", function () {
-    loadInPlace(window.location.href, false);
+    loadInPlace(window.location.href, false).then(function (ok) {
+      if (!ok) window.location.reload();
+    });
   });
 })();
 </script>

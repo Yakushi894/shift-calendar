@@ -5,6 +5,7 @@
 declare(strict_types=1);
 ini_set('display_errors', '1');
 error_reporting(E_ALL);
+date_default_timezone_set('Asia/Tokyo');
 
 echo '<meta charset="utf-8"><h2>環境チェック</h2><pre>';
 
@@ -28,6 +29,10 @@ if ($body === false) {
     if (isset($http_response_header)) print_r($http_response_header);
 } else {
     $data = json_decode($body, true);
-    echo "成功 ({$ms}ms, 祝日 " . count($data) . "件)\n";
+    if (is_array($data)) {
+        echo "成功 ({$ms}ms, 祝日 " . count($data) . "件)\n";
+    } else {
+        echo "失敗 → 応答がJSONではありませんでした（HTTPエラーページ等の可能性）\n";
+    }
 }
 echo '</pre>';

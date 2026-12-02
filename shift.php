@@ -135,7 +135,7 @@ function knownStaticHolidays()
         return $holidaySet;
     }
 
-    // 主な2024年 - 2026年の祝日・振替休日・国民の休日
+    // 主な2024年 - 2030年の祝日・振替休日・国民の休日
     $dates = array(
         // 2024年
         '2024-01-01',
@@ -199,7 +199,86 @@ function knownStaticHolidays()
         '2026-09-23',
         '2026-10-12',
         '2026-11-03',
-        '2026-11-23'
+        '2026-11-23',
+
+        // 2027年
+        '2027-01-01',
+        '2027-01-11',
+        '2027-02-11',
+        '2027-02-23',
+        '2027-03-21',
+        '2027-03-22',
+        '2027-04-29',
+        '2027-05-03',
+        '2027-05-04',
+        '2027-05-05',
+        '2027-07-19',
+        '2027-08-11',
+        '2027-09-20',
+        '2027-09-23',
+        '2027-10-11',
+        '2027-11-03',
+        '2027-11-23',
+
+        // 2028年
+        '2028-01-01',
+        '2028-01-10',
+        '2028-02-11',
+        '2028-02-23',
+        '2028-03-20',
+        '2028-04-29',
+        '2028-05-03',
+        '2028-05-04',
+        '2028-05-05',
+        '2028-07-17',
+        '2028-08-11',
+        '2028-09-18',
+        '2028-09-22',
+        '2028-10-09',
+        '2028-11-03',
+        '2028-11-23',
+
+        // 2029年
+        '2029-01-01',
+        '2029-01-08',
+        '2029-02-11',
+        '2029-02-12',
+        '2029-02-23',
+        '2029-03-20',
+        '2029-04-29',
+        '2029-04-30',
+        '2029-05-03',
+        '2029-05-04',
+        '2029-05-05',
+        '2029-07-16',
+        '2029-08-11',
+        '2029-09-17',
+        '2029-09-23',
+        '2029-09-24',
+        '2029-10-08',
+        '2029-11-03',
+        '2029-11-23',
+
+        // 2030年
+        '2030-01-01',
+        '2030-01-14',
+        '2030-02-11',
+        '2030-02-23',
+        '2030-03-20',
+        '2030-04-29',
+        '2030-05-03',
+        '2030-05-04',
+        '2030-05-05',
+        '2030-05-06',
+        '2030-07-15',
+        '2030-08-11',
+        '2030-08-12',
+        '2030-09-16',
+        '2030-09-23',
+        '2030-10-14',
+        '2030-11-03',
+        '2030-11-04',
+        '2030-11-23'
     );
 
     $holidaySet = array();
@@ -282,10 +361,35 @@ function loadHolidays()
     }
 
     if ($raw === '') {
-        $raw = downloadString($holidayApiUrl, 3);
+        // 取得失敗のたびに毎リクエスト再試行して画面が固まらないよう、
+        // 失敗したら1日あけて再試行する（マーカーで記録）
+        $retryFile = $holidayCacheFile . '.retry';
+        $lastFail = is_readable($retryFile) ? (int)@filemtime($retryFile) : 0;
 
-        if ($raw !== '') {
-            @file_put_contents($holidayCacheFile, $raw, LOCK_EX);
+        if (time() - $lastFail >= 86400) {
+            $raw = downloadString($holidayApiUrl, 3);
+
+            if ($raw !== '') {
+                // 中身を検証してからキャッシュする（エラーページ等を
+                // 30日分のキャッシュとして固定しないため）
+                $probe = $raw;
+
+                if (strlen($probe) >= 3 && substr($probe, 0, 3) === "\xEF\xBB\xBF") {
+                    $probe = substr($probe, 3);
+                }
+
+                $check = json_decode(trim($probe), true);
+
+                if (is_array($check) && $check !== array()) {
+                    @file_put_contents($holidayCacheFile, $raw, LOCK_EX);
+                    @unlink($retryFile);
+                } else {
+                    $raw = '';
+                    @touch($retryFile);
+                }
+            } else {
+                @touch($retryFile);
+            }
         }
 
         if ($raw === '' && $staleRaw !== '') {
@@ -376,6 +480,20 @@ function writeJsonFile($file, $data)
     if (!is_dir($dir)) {
         @mkdir($dir, 0777, true);
     }
+
+    // 書き込み途中のファイルを他リクエストが読んで「データ無し」と
+    // 誤認しないよう、一時ファイルへ書いてから rename で差し替える
+    $tmp = $file . '.tmp.' . getmypid() . '.' . mt_rand();
+
+    if (@file_put_contents($tmp, $json, LOCK_EX) === false) {
+        return false;
+    }
+
+    if (@rename($tmp, $file)) {
+        return true;
+    }
+
+    @unlink($tmp);
 
     return @file_put_contents($file, $json, LOCK_EX) !== false;
 }
@@ -526,12 +644,26 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
     $postedMonth = isset($_POST['month']) ? parseInteger($_POST['month'], 1, 12) : null;
 
     if ($postedYear === $year && $postedMonth === $month) {
+        // 同時に保存が走っても互いの更新を消し合わないよう、
+        // 「最新を読み直す→保存する」を排他ロックで囲む
+        $lockFp = @fopen($dataFile . '.lock', 'c');
+
+        if ($lockFp !== false) {
+            flock($lockFp, LOCK_EX);
+        }
+
+        $attendance = readJsonFile($dataFile);
         $result = saveAttendanceFromRequest($calendar, $people, $attendance, $dataFile);
         $saveMessage = $result['message'];
         $saveMessageIsError = $result['isError'];
 
         if (!$saveMessageIsError) {
             $attendance = readJsonFile($dataFile);
+        }
+
+        if ($lockFp !== false) {
+            flock($lockFp, LOCK_UN);
+            fclose($lockFp);
         }
     } else {
         $saveMessage = '表示期間と送信内容が一致しません。年・月を表示してから入力してください。';
@@ -1336,6 +1468,7 @@ body.has-save-bar {
 
   var hasChanges = false;
   var navigating = false;
+  var lastUrl = window.location.href;
 
   function snapshotScroll() {
     var wraps = Array.prototype.slice.call(document.querySelectorAll(".table-wrap")).map(function (w) {
@@ -1383,10 +1516,18 @@ body.has-save-bar {
     });
   }
 
+  function setInputsDisabled(disabled) {
+    document.querySelectorAll(".app input, .app button, .app select, .app textarea").forEach(function (el) {
+      el.disabled = disabled;
+    });
+  }
+
   // 取得したHTMLの .app だけを差し替える。ページ全体のリロードはしない
+  // 戻り値: "ok"（差し替え完了） / "fail"（取得・差し替えに失敗） / "busy"（処理中）
   function loadInPlace(url, fetchOptions, push) {
-    if (navigating) return Promise.resolve(false);
+    if (navigating) return Promise.resolve("busy");
     navigating = true;
+    setInputsDisabled(true);
     var isPost = fetchOptions && fetchOptions.method === "POST";
     return fetch(url, Object.assign({ credentials: "same-origin", headers: { "X-Requested-With": "fetch" } }, fetchOptions || {}))
       .then(function (res) {
@@ -1400,19 +1541,26 @@ body.has-save-bar {
         if (!newApp || !oldApp) throw new Error("app not found");
         var alertEl = doc.querySelector(".alert");
         var alertText = alertEl ? alertEl.textContent.trim() : "";
+        var alertIsError = alertEl ? alertEl.classList.contains("error") : false;
         var snap = snapshotScroll();
         oldApp.innerHTML = newApp.innerHTML;
         if (doc.title) document.title = doc.title;
         restoreScroll(snap);
-        hasChanges = false;
+        // サーバー側で保存に失敗した場合は「未保存」のままにする
+        hasChanges = isPost && alertIsError;
         if (isPost && alertText) setSaveStatus(alertText);
         if (push) {
           try { history.pushState(null, "", result.finalUrl); } catch (e) {}
+          lastUrl = result.finalUrl;
         }
-        return true;
+        return "ok";
       })
-      .catch(function () { return false; })
-      .then(function (ok) { navigating = false; return ok; });
+      .catch(function () { return "fail"; })
+      .then(function (status) {
+        navigating = false;
+        if (status !== "ok") setInputsDisabled(false);
+        return status;
+      });
   }
 
   function buildGetUrl(form) {
@@ -1444,13 +1592,14 @@ body.has-save-bar {
     var form = event.target;
     if (!form || (form.id !== "attendance-form" && form.id !== "period-form")) return;
     event.preventDefault();
+    if (navigating) return;
     var isSave = form.id === "attendance-form";
     if (!isSave && hasChanges && !window.confirm("保存していない変更があります。破棄して表示を切り替えますか？")) return;
     setBusy(form, isSave ? "保存中..." : "読み込み中...");
     var url = isSave ? (form.getAttribute("action") || window.location.href) : buildGetUrl(form);
     var opts = isSave ? { method: "POST", body: new FormData(form) } : { method: "GET" };
-    loadInPlace(url, opts, !isSave).then(function (ok) {
-      if (!ok) {
+    loadInPlace(url, opts, !isSave).then(function (status) {
+      if (status === "fail") {
         // 非同期が使えない環境では従来どおり通常送信にフォールバック
         if (isSave) { form.submit(); } else { window.location.href = url; }
       }
@@ -1460,15 +1609,28 @@ body.has-save-bar {
   document.addEventListener("click", function (event) {
     var a = event.target && event.target.closest ? event.target.closest("#this-month-link") : null;
     if (!a) return;
+    if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
+    if (navigating) return;
     if (hasChanges && !window.confirm("保存していない変更があります。破棄して今月へ移動しますか？")) return;
-    loadInPlace(a.href, { method: "GET" }, true).then(function (ok) {
-      if (!ok) window.location.href = a.href;
+    loadInPlace(a.href, { method: "GET" }, true).then(function (status) {
+      if (status === "fail") window.location.href = a.href;
     });
   });
 
   window.addEventListener("popstate", function () {
-    loadInPlace(window.location.href, { method: "GET" }, false);
+    var target = window.location.href;
+    if (hasChanges && !window.confirm("保存していない変更があります。破棄して移動しますか？")) {
+      try { history.pushState(null, "", lastUrl); } catch (e) { window.location.href = lastUrl; }
+      return;
+    }
+    loadInPlace(target, { method: "GET" }, false).then(function (status) {
+      if (status === "ok") {
+        lastUrl = target;
+      } else {
+        window.location.href = target;
+      }
+    });
   });
 
   window.addEventListener("beforeunload", function (event) {
