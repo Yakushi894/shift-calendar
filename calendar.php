@@ -199,7 +199,7 @@ function nextState(int $state): int
 }
 
 /** 日付クリック時のURL（初期状態に戻る場合はパラメータから除去） */
-function dayUrl(string $date, string $ym, array $wdSet, array $overrides, array $records): string
+function dayUrl(string $date, string $ym, array $wdSet, array $overrides, array $records, string $chRaw): string
 {
     if (isset($records[$date])) {
         $next = nextState($records[$date]['state']);
@@ -210,7 +210,11 @@ function dayUrl(string $date, string $ym, array $wdSet, array $overrides, array 
         }
         ksort($overrides);
     }
-    return buildUrl(['ym' => $ym, 'wd' => array_keys($wdSet), 'st' => $overrides]);
+    $params = ['ym' => $ym, 'wd' => array_keys($wdSet), 'st' => $overrides];
+    if ($chRaw !== '') {
+        $params['ch'] = $chRaw;
+    }
+    return buildUrl($params);
 }
 
 /* ========================= 入力パラメータ ========================= */
@@ -236,6 +240,56 @@ function inputWeekdays(array $get): array
     }
     ksort($set);
     return $set;
+}
+
+/**
+ * 会社休業日の指定（ch パラメータ）を [date => '会社休業日'] に展開する。
+ * 書式: 「2026-12-29」の単日、または「2026-12-29〜2027-01-03」の範囲を、
+ * カンマ・空白・改行で区切って複数指定できる。読めない指定は警告して無視する。
+ */
+function inputCompanyHolidays(array $get, array &$warnings): array
+{
+    $raw = $get['ch'] ?? null;
+    if (!is_string($raw) || trim($raw) === '') {
+        return [];
+    }
+    $tokens = preg_split('/[\s,、，]+/u', trim($raw)) ?: [];
+    $map = [];
+    $bad = 0;
+    foreach ($tokens as $tok) {
+        if ($tok === '') {
+            continue;
+        }
+        if (preg_match('/^(\d{4}-\d{2}-\d{2})[〜~](\d{4}-\d{2}-\d{2})$/u', $tok, $m)) {
+            $from = DateTimeImmutable::createFromFormat('!Y-m-d', $m[1]);
+            $to = DateTimeImmutable::createFromFormat('!Y-m-d', $m[2]);
+            if (!$from || !$to || $from->format('Y-m-d') !== $m[1] || $to->format('Y-m-d') !== $m[2]
+                || $to < $from || (int)$from->diff($to)->days + 1 > 62) {
+                $bad++;
+                continue;
+            }
+            for ($d = $from; $d <= $to; $d = $d->modify('+1 day')) {
+                $map[ymd($d)] = '会社休業日';
+            }
+        } elseif (preg_match('/^\d{4}-\d{2}-\d{2}$/', $tok)) {
+            $d = DateTimeImmutable::createFromFormat('!Y-m-d', $tok);
+            if (!$d || $d->format('Y-m-d') !== $tok) {
+                $bad++;
+                continue;
+            }
+            $map[$tok] = '会社休業日';
+        } else {
+            $bad++;
+        }
+        if (count($map) > 366) {
+            break;
+        }
+    }
+    if ($bad > 0) {
+        $warnings[] = "会社休業日の指定に読めないものが {$bad} 件あり、無視しました（書式: 2026-12-29、または 2026-12-29〜2027-01-03）。";
+    }
+    ksort($map);
+    return $map;
 }
 
 /** 手動設定の上書き [date => state] */
@@ -414,7 +468,9 @@ function renderMonth(
     string $ym,
     array $wdSet,
     array $overrides,
-    string $todayStr
+    string $todayStr,
+    array $companySet,
+    string $chRaw
 ): string {
     $monthEnd = $monthStart->modify('last day of this month');
 
@@ -460,7 +516,7 @@ function renderMonth(
 
         $inner = '<span class="d">' . (int)$cur->format('j') . '</span>';
         if (isset($holidayMap[$date])) {
-            $inner .= '<span class="chip hol">' . h($holidayMap[$date]) . '</span>';
+            $inner .= '<span class="chip ' . (isset($companySet[$date]) ? 'comp' : 'hol') . '">' . h($holidayMap[$date]) . '</span>';
         }
         if ($inPeriod) {
             $inner .= '<span class="chip stbg' . $rec['state'] . '">' . h(STATE_LABELS[$rec['state']]) . '</span>';
@@ -470,7 +526,7 @@ function renderMonth(
         }
 
         if ($inPeriod) {
-            $href = dayUrl($date, $ym, $wdSet, $overrides, $records);
+            $href = dayUrl($date, $ym, $wdSet, $overrides, $records, $chRaw);
             $cell = '<a class="mark" href="' . h($href) . '">' . $inner . '</a>';
         } else {
             $cell = '<div class="mark">' . $inner . '</div>';
@@ -499,6 +555,7 @@ $ym = inputYearMonth($_GET, $today);
 $monthStart = new DateTimeImmutable($ym . '-01');
 $wdSet = inputWeekdays($_GET);
 $rawState = inputOverrides($_GET);
+$chRaw = isset($_GET['ch']) && is_string($_GET['ch']) ? trim($_GET['ch']) : '';
 
 $bounds = periodBounds($ym);
 $periodStart = $bounds['period_start'];
@@ -512,6 +569,16 @@ $holidayMap = [];
 for ($y = (int)$dispStart->format('Y'); $y <= (int)$dispEnd->format('Y'); $y++) {
     foreach (holidaysForYear($y, $appWarnings) as $date => $name) {
         $holidayMap[$date] = $name;
+    }
+}
+
+// 会社休業日（祝日でない日にだけ重ね、祝日と同じく休み数へ算入する）
+$companyMap = inputCompanyHolidays($_GET, $appWarnings);
+$companySet = [];
+foreach ($companyMap as $date => $name) {
+    if (!isset($holidayMap[$date])) {
+        $holidayMap[$date] = $name;
+        $companySet[$date] = true;
     }
 }
 
@@ -595,6 +662,7 @@ div.mark{cursor:not-allowed}
 .chip{display:inline-block;font-size:9.5px;line-height:1.3;padding:0 4px;border-radius:4px;
   color:#fff;margin-top:2px;margin-right:2px;font-weight:700}
 .chip.hol{background:var(--hol)}
+.chip.comp{background:#059669}
 .chip.now{background:var(--today)}
 .chip.stbg0{background:var(--st0)} .chip.stbg1{background:var(--st1)}
 .chip.stbg2{background:var(--st2)} .chip.stbg3{background:var(--st3)}
@@ -643,6 +711,9 @@ body.is-loading{cursor:progress}
         </label>
       <?php endforeach; ?>
     </div>
+    <label class="grp">会社休業日
+      <input type="text" name="ch" value="<?= h($chRaw) ?>" size="36" placeholder="例: 2026-12-29〜2027-01-03, 2026-08-13">
+    </label>
     <?php foreach ($overrideState as $date => $v): ?>
       <input type="hidden" name="st[<?= h($date) ?>]" value="<?= (int)$v ?>">
     <?php endforeach; ?>
@@ -732,8 +803,8 @@ body.is-loading{cursor:progress}
   <!-- ===== カレンダー ===== -->
   <div class="months">
     <?php
-    echo renderMonth($dispStart, $periodStart, $periodEnd, $records, $holidayMap, $ym, $wdSet, $overrideState, $todayStr),
-         renderMonth($monthStart, $periodStart, $periodEnd, $records, $holidayMap, $ym, $wdSet, $overrideState, $todayStr);
+    echo renderMonth($dispStart, $periodStart, $periodEnd, $records, $holidayMap, $ym, $wdSet, $overrideState, $todayStr, $companySet, $chRaw),
+         renderMonth($monthStart, $periodStart, $periodEnd, $records, $holidayMap, $ym, $wdSet, $overrideState, $todayStr, $companySet, $chRaw);
     ?>
   </div>
 
@@ -744,6 +815,7 @@ body.is-loading{cursor:progress}
     <span><span class="sw" style="background:#fff;border:1px solid var(--line)"></span>休（初期状態）</span>
     <span><span class="sw" style="background:repeating-linear-gradient(45deg,#f8fafc,#f8fafc 3px,#eef1f6 3px,#eef1f6 6px);border:1px solid var(--line)"></span>計算対象外</span>
     <span><span class="chip hol">祝日名</span>日本の祝日</span>
+    <span><span class="chip comp">会社休業日</span>会社休業日</span>
     <span><span class="chip now">本日</span>今日</span>
   </div>
   <div class="flow">クリック循環: <b>休（初期状態）→ 出勤（初期状態2）→ 振替休日 → 有給 → 休</b>（期間内の日のみクリック可。初期表示は「指定曜日=休 / その他=出勤」。日クリック・年月・曜日変更・前月／次月はページ全体を再読み込みせず、その場で切り替わります）</div>
@@ -752,6 +824,7 @@ body.is-loading{cursor:progress}
     出勤集計のうち<b>振替休日を指定した場合のみ</b>、その日数分を差分から減算します（出勤分は減算しません）。
     出勤として計上されるのは「出勤」と「振替休日」で、有給は別建て表示です。
     祝日は Nager.Date API（JP）で取得し cache/ に年単位キャッシュしています。API不通時は内蔵の概算祝日表にフォールバックします。
+    ツールバーの「会社休業日」に日付（または「開始〜終了」の範囲）を入れると、その日も祝日と同様に休み数へ算入します（緑のチップで表示）。
   </p>
 </div>
 <script>
@@ -811,7 +884,7 @@ body.is-loading{cursor:progress}
   document.addEventListener("change", function (ev) {
     var form = document.getElementById("mainform");
     if (!form || !ev.target || !form.contains(ev.target)) return;
-    if (ev.target.name !== "ym" && ev.target.name !== "wd[]") return;
+    if (ev.target.name !== "ym" && ev.target.name !== "wd[]" && ev.target.name !== "ch") return;
     var url = formUrl(form);
     loadInPlace(url, true).then(function (ok) {
       if (!ok) window.location.href = url;
