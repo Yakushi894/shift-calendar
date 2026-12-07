@@ -27,6 +27,7 @@ $people = array(
 // 保存ファイル。このフォルダに書き込み権限が必要です。
 $dataFile = __DIR__ . '/shift_data.json';
 $holidayCacheFile = __DIR__ . '/holiday_cache.json';
+$companyFile = __DIR__ . '/company_holidays.json';
 
 // 日本の祝日APIを使う場合は true。
 // オフライン環境などでエラーが出る場合は false にしてください。
@@ -499,7 +500,69 @@ function writeJsonFile($file, $data)
 }
 
 
-function buildCalendarRows($start, $end, array $holidaySet, array $weekLabels)
+/**
+ * 会社休業日の指定文字列を [date => true] のセットに展開する。
+ * 書式は calendar.php と同じ: 「2026-12-29」の単日、または
+ * 「2026-12-29〜2027-01-03」の範囲を、カンマ・空白・改行で区切って複数指定。
+ * 戻り値は array('set' => セット, 'bad' => 読めなかった指定の件数)。
+ */
+function parseCompanyHolidays($raw)
+{
+    $set = array();
+    $bad = 0;
+
+    if (!is_string($raw) || trim($raw) === '') {
+        return array('set' => $set, 'bad' => 0);
+    }
+
+    $tokens = preg_split('/[\s,、，]+/u', trim($raw));
+
+    if ($tokens === false) {
+        $tokens = array();
+    }
+
+    foreach ($tokens as $tok) {
+        if ($tok === '') {
+            continue;
+        }
+
+        if (preg_match('/^(\d{4}-\d{2}-\d{2})[〜~](\d{4}-\d{2}-\d{2})$/u', $tok, $m)) {
+            $from = DateTimeImmutable::createFromFormat('!Y-m-d', $m[1]);
+            $to = DateTimeImmutable::createFromFormat('!Y-m-d', $m[2]);
+
+            if ($from === false || $to === false
+                || $from->format('Y-m-d') !== $m[1] || $to->format('Y-m-d') !== $m[2]
+                || $to < $from || (int)$from->diff($to)->days + 1 > 62) {
+                $bad++;
+                continue;
+            }
+
+            for ($d = $from; $d <= $to; $d = $d->modify('+1 day')) {
+                $set[$d->format('Y-m-d')] = true;
+            }
+        } elseif (preg_match('/^\d{4}-\d{2}-\d{2}$/', $tok)) {
+            $d = DateTimeImmutable::createFromFormat('!Y-m-d', $tok);
+
+            if ($d === false || $d->format('Y-m-d') !== $tok) {
+                $bad++;
+                continue;
+            }
+
+            $set[$tok] = true;
+        } else {
+            $bad++;
+        }
+
+        if (count($set) > 366) {
+            break;
+        }
+    }
+
+    return array('set' => $set, 'bad' => $bad);
+}
+
+
+function buildCalendarRows($start, $end, array $holidaySet, array $weekLabels, array $companySet = array())
 {
     $rows = array();
     $d = $start;
@@ -508,11 +571,14 @@ function buildCalendarRows($start, $end, array $holidaySet, array $weekLabels)
         $date = $d->format('Y-m-d');
         $dow = (int)$d->format('w');
         $isHoliday = isset($holidaySet[$date]);
+        $isCompany = !$isHoliday && isset($companySet[$date]);
 
         $className = '';
 
         if ($isHoliday) {
             $className = 'holiday';
+        } elseif ($isCompany) {
+            $className = 'company';
         } elseif ($dow === 0) {
             $className = 'sunday';
         } elseif ($dow === 6) {
@@ -529,6 +595,7 @@ function buildCalendarRows($start, $end, array $holidaySet, array $weekLabels)
             'date' => $date,
             'dow' => $dow,
             'isHoliday' => $isHoliday,
+            'isCompany' => $isCompany,
             'className' => $className,
             'label' => $label,
             'title' => $date
@@ -632,14 +699,61 @@ $payEnd = $period['payEnd'];
 $weekLabels = array('日', '月', '火', '水', '木', '金', '土');
 
 $holidays = loadHolidays();
-$calendar = buildCalendarRows($start, $end, $holidays, $weekLabels);
+
+$companyData = readJsonFile($companyFile);
+$companyRaw = isset($companyData['ch']) && is_string($companyData['ch']) ? $companyData['ch'] : '';
+$companyParsed = parseCompanyHolidays($companyRaw);
+$companySet = $companyParsed['set'];
+
+$calendar = buildCalendarRows($start, $end, $holidays, $weekLabels, $companySet);
 
 $attendance = readJsonFile($dataFile);
 
 $saveMessage = '';
 $saveMessageIsError = false;
 
-if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
+if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST'
+    && isset($_POST['action']) && $_POST['action'] === 'company') {
+    $rawCompany = isset($_POST['company_holidays']) && is_string($_POST['company_holidays'])
+        ? trim($_POST['company_holidays']) : '';
+
+    if (strlen($rawCompany) > 2000) {
+        $saveMessage = '会社休業日の指定が長すぎます（2000文字まで）。';
+        $saveMessageIsError = true;
+    } else {
+        $parsed = parseCompanyHolidays($rawCompany);
+
+        $lockFp = @fopen($companyFile . '.lock', 'c');
+
+        if ($lockFp !== false) {
+            flock($lockFp, LOCK_EX);
+        }
+
+        if (writeJsonFile($companyFile, array('ch' => $rawCompany))) {
+            $companyRaw = $rawCompany;
+            $companySet = $parsed['set'];
+            $calendar = buildCalendarRows($start, $end, $holidays, $weekLabels, $companySet);
+            $saveMessage = '会社休業日を保存しました。';
+
+            if ($parsed['bad'] > 0) {
+                $saveMessage .= '（読めない指定が ' . $parsed['bad'] . ' 件あり、無視しました）';
+            }
+
+            $saveMessageIsError = false;
+        } else {
+            $saveMessage = '会社休業日の保存に失敗しました。company_holidays.jsonと同じフォルダに書き込み権限が必要です。';
+            $saveMessageIsError = true;
+        }
+
+        if ($lockFp !== false) {
+            flock($lockFp, LOCK_UN);
+            fclose($lockFp);
+        }
+    }
+}
+
+if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST'
+    && !(isset($_POST['action']) && $_POST['action'] === 'company')) {
     $postedYear = isset($_POST['year']) ? parseInteger($_POST['year'], 1900, 2100) : null;
     $postedMonth = isset($_POST['month']) ? parseInteger($_POST['month'], 1, 12) : null;
 
@@ -704,6 +818,8 @@ list($counts, $periodCounts) = countAttendance(
     --error-text: #991b1b;
     --holiday: #fff7cc;
     --holiday-text: #8a5a00;
+    --company: #d1fae5;
+    --company-text: #065f46;
     --sun: #ffe4e6;
     --sun-text: #991b1b;
     --sat: #dbeafe;
@@ -802,6 +918,7 @@ p {
 }
 
 input[type="number"],
+input[type="text"],
 select,
 button,
 .btn {
@@ -911,6 +1028,10 @@ button:focus-visible,
     background: var(--holiday);
 }
 
+.swatch.company {
+    background: var(--company);
+}
+
 .swatch.sunday {
     background: var(--sun);
 }
@@ -997,6 +1118,14 @@ td.holiday,
 td.check-cell.holiday {
     background: var(--holiday);
     color: var(--holiday-text);
+}
+
+.company,
+th.company,
+td.company,
+td.check-cell.company {
+    background: var(--company);
+    color: var(--company-text);
 }
 
 .sunday,
@@ -1292,6 +1421,26 @@ body.has-save-bar {
         今月へ
       </a>
     </form>
+
+    <form id="company-form" method="post" action="" class="controls" style="margin-top:10px">
+      <input type="hidden" name="action" value="company">
+      <div class="field" style="flex:1 1 340px">
+        <label for="company-input">会社休業日（年末年始・GW・お盆など、全員共通）</label>
+        <input
+          id="company-input"
+          name="company_holidays"
+          type="text"
+          value="<?php echo e($companyRaw); ?>"
+          placeholder="例: 2026-12-29〜2027-01-03, 2026-08-13"
+        >
+      </div>
+      <button type="submit" class="btn btn-secondary">会社休業日を保存</button>
+    </form>
+    <p class="muted">
+      日付（2026-12-29）または範囲（2026-12-29〜2027-01-03）をカンマ区切りで複数指定できます。
+      祝日と重なる日は祝日が優先されます。空にして保存すると全て解除されます。
+      指定は shift_data.json とは別の company_holidays.json に保存されます。
+    </p>
   </header>
 
   <section class="card">
@@ -1319,6 +1468,7 @@ body.has-save-bar {
 
     <div class="legend">
       <span><i class="swatch holiday"></i>祝日</span>
+      <span><i class="swatch company"></i>会社休業日</span>
       <span><i class="swatch sunday"></i>日曜</span>
       <span><i class="swatch saturday"></i>土曜</span>
     </div>
@@ -1359,6 +1509,8 @@ body.has-save-bar {
                 <th class="day-col holiday-col <?php echo e($row['className']); ?>">
                   <?php if ($row['isHoliday']): ?>
                     祝
+                  <?php elseif (!empty($row['isCompany'])): ?>
+                    休
                   <?php else: ?>
                     &nbsp;
                   <?php endif; ?>
@@ -1590,10 +1742,10 @@ body.has-save-bar {
   // 差し替え後も効くよう、フォームではなく document 側で受ける
   document.addEventListener("submit", function (event) {
     var form = event.target;
-    if (!form || (form.id !== "attendance-form" && form.id !== "period-form")) return;
+    if (!form || (form.id !== "attendance-form" && form.id !== "period-form" && form.id !== "company-form")) return;
     event.preventDefault();
     if (navigating) return;
-    var isSave = form.id === "attendance-form";
+    var isSave = form.id === "attendance-form" || form.id === "company-form";
     if (!isSave && hasChanges && !window.confirm("保存していない変更があります。破棄して表示を切り替えますか？")) return;
     setBusy(form, isSave ? "保存中..." : "読み込み中...");
     var url = isSave ? (form.getAttribute("action") || window.location.href) : buildGetUrl(form);
