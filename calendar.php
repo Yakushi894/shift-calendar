@@ -675,6 +675,28 @@ table.wdtbl{margin:0 0 14px;background:#fff;border-collapse:collapse;font-size:1
 .warnbox{background:#fff7ed;border:1px solid #fdba74;color:#9a3412;border-radius:8px;
   padding:8px 12px;font-size:12px;margin-bottom:12px}
 .hint{font-size:11.5px;color:var(--sub);margin:8px 0 0}
+.chbtn{padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:#fff;font-size:13px;font-weight:600;cursor:pointer}
+.modal{position:fixed;inset:0;z-index:60;display:flex;align-items:flex-start;justify-content:center}
+.modal[hidden]{display:none}
+.modal-backdrop{position:absolute;inset:0;background:rgba(15,23,42,.45)}
+.modal-panel{position:relative;background:#fff;border-radius:12px;margin:24px 12px;padding:14px;max-width:780px;width:100%;max-height:calc(100vh - 48px);overflow:auto;box-shadow:0 12px 32px rgba(15,23,42,.25)}
+.modal-head{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px}
+.modal-head b{font-size:15px}
+.modal button{padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:#fff;font-size:12.5px;font-weight:600;cursor:pointer}
+.modal button.primary{background:var(--pri);border-color:var(--pri);color:#fff}
+.modal-presets{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+.modal-months{display:grid;grid-template-columns:repeat(auto-fit,minmax(215px,1fr));gap:12px}
+.mtitle2{font-weight:800;font-size:13.5px;margin-bottom:4px}
+table.mini{width:100%;border-collapse:collapse;table-layout:fixed}
+.mini th{font-size:10.5px;padding:2px 0}
+.mini td{border:1px solid var(--line);height:36px;text-align:center;vertical-align:middle;padding:1px;font-size:12.5px;cursor:pointer}
+.mini td:empty{border:none;cursor:default}
+.mini td.sun{color:#b91c1c}.mini td.sat{color:#1d4ed8}
+.mini td.sel{background:#059669;color:#fff;font-weight:800}
+.mini .hn{font-size:8.5px;line-height:1.15;color:var(--hol);font-weight:700}
+.mini td.sel .hn{color:#d1fae5}
+.modal-foot{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:12px;flex-wrap:wrap}
+.modal-btns{display:flex;gap:8px}
 .flow{font-size:11.5px;color:var(--sub);margin-top:4px}
 .flow b{color:var(--txt)}
 .wrap{transition:opacity .15s ease}
@@ -714,6 +736,7 @@ body.is-loading{cursor:progress}
     <label class="grp">会社休業日
       <input type="text" name="ch" value="<?= h($chRaw) ?>" size="36" placeholder="例: 2026-12-29〜2027-01-03, 2026-08-13">
     </label>
+    <button type="button" id="ch-open" class="chbtn">カレンダーから選ぶ</button>
     <?php foreach ($overrideState as $date => $v): ?>
       <input type="hidden" name="st[<?= h($date) ?>]" value="<?= (int)$v ?>">
     <?php endforeach; ?>
@@ -824,8 +847,36 @@ body.is-loading{cursor:progress}
     出勤集計のうち<b>振替休日を指定した場合のみ</b>、その日数分を差分から減算します（出勤分は減算しません）。
     出勤として計上されるのは「出勤」と「振替休日」で、有給は別建て表示です。
     祝日は Nager.Date API（JP）で取得し cache/ に年単位キャッシュしています。API不通時は内蔵の概算祝日表にフォールバックします。
-    ツールバーの「会社休業日」に日付（または「開始〜終了」の範囲）を入れると、その日も祝日と同様に休み数へ算入します（緑のチップで表示）。
+    ツールバーの「会社休業日」に日付（または「開始〜終了」の範囲）を入れると、その日も祝日と同様に休み数へ算入し、所定労働日数からも差し引きます（緑のチップで表示）。「カレンダーから選ぶ」ボタンでポップアップからクリック選択もできます。
   </p>
+
+  <!-- ===== 会社休業日ピッカー（ポップアップ） ===== -->
+  <div class="modal" id="ch-modal" hidden data-holidays='<?= h(json_encode($holidayMap, JSON_UNESCAPED_UNICODE)) ?>'>
+    <div class="modal-backdrop" data-ch-close></div>
+    <div class="modal-panel">
+      <div class="modal-head">
+        <b>会社休業日を選ぶ</b>
+        <span class="modal-nav">
+          <button type="button" id="ch-prev">« 前の月</button>
+          <button type="button" id="ch-next">次の月 »</button>
+        </span>
+      </div>
+      <div class="modal-presets">
+        <button type="button" id="ch-add-nenmatsu">年末年始（12/29〜1/3）を追加</button>
+        <button type="button" id="ch-add-obon">お盆（8/13〜8/15）を追加</button>
+        <button type="button" id="ch-clear">全て解除</button>
+      </div>
+      <div class="modal-months" id="ch-months"></div>
+      <div class="modal-foot">
+        <span id="ch-count"></span>
+        <span class="modal-btns">
+          <button type="button" id="ch-cancel">キャンセル</button>
+          <button type="button" id="ch-apply" class="primary">決定</button>
+        </span>
+      </div>
+      <p class="hint">日をクリックすると会社休業日のON/OFFが切り替わります。祝日名が出ている日は日本の祝日で、元々休み数に算入されるため選んでも二重にはなりません。</p>
+    </div>
+  </div>
 </div>
 <script>
 (function () {
@@ -919,6 +970,141 @@ body.is-loading{cursor:progress}
     loadInPlace(window.location.href, false).then(function (ok) {
       if (!ok) window.location.reload();
     });
+  });
+
+  /* ===== 会社休業日ピッカー =====
+     選択状態はポップアップ内のJSだけで持ち、「決定」で ch 入力欄へ
+     書き戻して change を発火させる（サーバー側の処理は従来どおり）。 */
+  var chSel = null;
+  var chCursor = null;
+
+  function chPad(n) { return (n < 10 ? "0" : "") + n; }
+  function chFmt(y, m, d) { return y + "-" + chPad(m + 1) + "-" + chPad(d); }
+  function chEsc(s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+  function chAddDays(s, n) {
+    var p = s.split("-");
+    var t = new Date(Date.UTC(+p[0], +p[1] - 1, +p[2] + n));
+    return chFmt(t.getUTCFullYear(), t.getUTCMonth(), t.getUTCDate());
+  }
+  function chParse(raw) {
+    var set = {};
+    if (!raw) return set;
+    raw.split(/[\s,、，]+/).forEach(function (tok) {
+      if (!tok) return;
+      var m = tok.match(/^(\d{4}-\d{2}-\d{2})[〜~](\d{4}-\d{2}-\d{2})$/);
+      if (m) {
+        var cur = m[1], guard = 0;
+        while (cur <= m[2] && guard++ < 400) { set[cur] = true; cur = chAddDays(cur, 1); }
+      } else if (/^\d{4}-\d{2}-\d{2}$/.test(tok)) {
+        set[tok] = true;
+      }
+    });
+    return set;
+  }
+  function chSerialize(set) {
+    var dates = Object.keys(set).sort();
+    var out = [], start = null, prev = null;
+    function flush() { if (start !== null) out.push(start === prev ? start : start + "〜" + prev); }
+    dates.forEach(function (d) {
+      if (start === null) { start = prev = d; return; }
+      if (chAddDays(prev, 1) === d) { prev = d; return; }
+      flush(); start = prev = d;
+    });
+    flush();
+    return out.join(", ");
+  }
+  function chRender() {
+    var box = document.getElementById("ch-months");
+    if (!box || !chCursor || !chSel) return;
+    var hol = {};
+    var modal = document.getElementById("ch-modal");
+    try { hol = JSON.parse(modal.getAttribute("data-holidays") || "{}"); } catch (e) { hol = {}; }
+    var html = "";
+    for (var k = 0; k < 3; k++) {
+      var base = new Date(chCursor.getFullYear(), chCursor.getMonth() + k, 1);
+      var y = base.getFullYear(), mo = base.getMonth();
+      var firstDow = new Date(y, mo, 1).getDay();
+      var lastDay = new Date(y, mo + 1, 0).getDate();
+      html += '<div><div class="mtitle2">' + y + "年" + (mo + 1) + '月</div><table class="mini"><tr><th class="sun">日</th><th>月</th><th>火</th><th>水</th><th>木</th><th>金</th><th class="sat">土</th></tr><tr>';
+      var col = 0, i, d;
+      for (i = 0; i < firstDow; i++) { html += "<td></td>"; col++; }
+      for (d = 1; d <= lastDay; d++) {
+        var ds = chFmt(y, mo, d);
+        var dow = new Date(y, mo, d).getDay();
+        var cls = [];
+        if (chSel[ds]) cls.push("sel");
+        if (dow === 0) cls.push("sun");
+        if (dow === 6) cls.push("sat");
+        var name = (hol[ds] && hol[ds] !== "会社休業日") ? '<div class="hn">' + chEsc(hol[ds]) + "</div>" : "";
+        html += '<td class="' + cls.join(" ") + '" data-chday="' + ds + '"><div>' + d + "</div>" + name + "</td>";
+        col++;
+        if (col === 7 && d < lastDay) { html += "</tr><tr>"; col = 0; }
+      }
+      while (col > 0 && col < 7) { html += "<td></td>"; col++; }
+      html += "</tr></table></div>";
+    }
+    box.innerHTML = html;
+    document.getElementById("ch-count").textContent = "選択中: " + Object.keys(chSel).length + "日";
+  }
+  function chOpenPicker() {
+    var input = document.querySelector('input[name="ch"]');
+    chSel = chParse(input ? input.value : "");
+    var ymInput = document.querySelector('input[name="ym"]');
+    var ym = (ymInput && /^\d{4}-\d{2}$/.test(ymInput.value)) ? ymInput.value : null;
+    var now = new Date();
+    chCursor = ym
+      ? new Date(+ym.slice(0, 4), +ym.slice(5, 7) - 2, 1)
+      : new Date(now.getFullYear(), now.getMonth() - 1, 1);
+    var modal = document.getElementById("ch-modal");
+    if (!modal) return;
+    modal.hidden = false;
+    chRender();
+  }
+  function chClosePicker() {
+    var modal = document.getElementById("ch-modal");
+    if (modal) modal.hidden = true;
+  }
+  document.addEventListener("click", function (ev) {
+    var t = ev.target;
+    if (!t || !t.closest) return;
+    if (t.closest("#ch-open")) { ev.preventDefault(); chOpenPicker(); return; }
+    if (t.closest("[data-ch-close]") || t.closest("#ch-cancel")) { chClosePicker(); return; }
+    if (!chSel) return;
+    if (t.closest("#ch-prev")) { chCursor = new Date(chCursor.getFullYear(), chCursor.getMonth() - 1, 1); chRender(); return; }
+    if (t.closest("#ch-next")) { chCursor = new Date(chCursor.getFullYear(), chCursor.getMonth() + 1, 1); chRender(); return; }
+    if (t.closest("#ch-clear")) { chSel = {}; chRender(); return; }
+    if (t.closest("#ch-add-nenmatsu")) {
+      var y = chCursor.getFullYear();
+      ["12-29", "12-30", "12-31"].forEach(function (md) { chSel[y + "-" + md] = true; });
+      ["01-01", "01-02", "01-03"].forEach(function (md) { chSel[(y + 1) + "-" + md] = true; });
+      chRender(); return;
+    }
+    if (t.closest("#ch-add-obon")) {
+      var y2 = chCursor.getFullYear();
+      ["08-13", "08-14", "08-15"].forEach(function (md) { chSel[y2 + "-" + md] = true; });
+      chRender(); return;
+    }
+    if (t.closest("#ch-apply")) {
+      var input = document.querySelector('input[name="ch"]');
+      if (input) {
+        input.value = chSerialize(chSel);
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+      chClosePicker(); return;
+    }
+    var cell = t.closest("[data-chday]");
+    if (cell) {
+      var ds = cell.getAttribute("data-chday");
+      if (chSel[ds]) { delete chSel[ds]; } else { chSel[ds] = true; }
+      chRender();
+    }
+  });
+  document.addEventListener("keydown", function (ev) {
+    if (ev.key === "Escape") chClosePicker();
   });
 })();
 </script>
