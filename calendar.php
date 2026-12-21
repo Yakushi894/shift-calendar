@@ -199,7 +199,7 @@ function nextState(int $state): int
 }
 
 /** 日付クリック時のURL（初期状態に戻る場合はパラメータから除去） */
-function dayUrl(string $date, string $ym, array $wdSet, array $overrides, array $records, string $chRaw, string $wkRaw = ''): string
+function dayUrl(string $date, string $ym, array $wdSet, array $overrides, array $records, string $chRaw, string $wkRaw = '', string $jhRaw = ''): string
 {
     if (isset($records[$date])) {
         $next = nextState($records[$date]['state']);
@@ -216,6 +216,9 @@ function dayUrl(string $date, string $ym, array $wdSet, array $overrides, array 
     }
     if ($wkRaw !== '') {
         $params['wk'] = $wkRaw;
+    }
+    if ($jhRaw !== '') {
+        $params['jh'] = $jhRaw;
     }
     return buildUrl($params);
 }
@@ -304,6 +307,15 @@ function inputCompanyHolidays(array $get, array &$warnings): array
 }
 
 /**
+ * 萬栄ジェット休業日の指定（jh パラメータ）を [date => 'ジェット休業日'] に展開する。
+ * 書式は会社休業日と同じ。会社休業日とは別枠で管理し、休みとしての扱いは同じ。
+ */
+function inputJetHolidays(array $get, array &$warnings): array
+{
+    return parseDateSpec($get['jh'] ?? null, 'ジェット休業日', 'ジェット休業日', $warnings);
+}
+
+/**
  * 例外出勤日の指定（wk パラメータ）を [date => '例外出勤日'] に展開する。
  * 書式は会社休業日と同じ。実際に効くのは土日で祝日・会社休業日でない日だけ
  * （効かない指定は呼び出し側で除外する）。
@@ -365,9 +377,11 @@ function buildDayRecords(
         $isHoliday = isset($holidayMap[$date]);
         $isException = isset($workExceptionSet[$date]);  // 例外出勤日（土日だが会社が動く日）
         $isWorkday = (($weekday <= 5) && !$isHoliday) || $isException;  // 所定労働日（平日−祝日＋例外出勤）
+        // 初期状態は営業日カレンダーどおり：土日祝・休業日と指定曜日は「休」、
+        // それ以外の営業日は「出勤」。例外出勤日は常に出勤。
         $default = $isException
             ? STATE_WORK
-            : (isset($wdSet[$weekday]) ? STATE_REST : STATE_WORK);
+            : ((!$isWorkday || isset($wdSet[$weekday])) ? STATE_REST : STATE_WORK);
 
         $records[$date] = [
             'weekday'      => $weekday,
@@ -507,7 +521,9 @@ function renderMonth(
     array $companySet,
     string $chRaw,
     array $workExceptionSet = [],
-    string $wkRaw = ''
+    string $wkRaw = '',
+    array $jetSet = [],
+    string $jhRaw = ''
 ): string {
     $monthEnd = $monthStart->modify('last day of this month');
 
@@ -556,7 +572,8 @@ function renderMonth(
             $inner .= '<span class="chip exc">例外出勤</span>';
         }
         if (isset($holidayMap[$date])) {
-            $inner .= '<span class="chip ' . (isset($companySet[$date]) ? 'comp' : 'hol') . '">' . h($holidayMap[$date]) . '</span>';
+            $chipCls = isset($companySet[$date]) ? 'comp' : (isset($jetSet[$date]) ? 'jet' : 'hol');
+            $inner .= '<span class="chip ' . $chipCls . '">' . h($holidayMap[$date]) . '</span>';
         }
         if ($inPeriod) {
             $inner .= '<span class="chip stbg' . $rec['state'] . '">' . h(STATE_LABELS[$rec['state']]) . '</span>';
@@ -566,7 +583,7 @@ function renderMonth(
         }
 
         if ($inPeriod) {
-            $href = dayUrl($date, $ym, $wdSet, $overrides, $records, $chRaw, $wkRaw);
+            $href = dayUrl($date, $ym, $wdSet, $overrides, $records, $chRaw, $wkRaw, $jhRaw);
             $cell = '<a class="mark" href="' . h($href) . '">' . $inner . '</a>';
         } else {
             $cell = '<div class="mark">' . $inner . '</div>';
@@ -597,6 +614,7 @@ $wdSet = inputWeekdays($_GET);
 $rawState = inputOverrides($_GET);
 $chRaw = isset($_GET['ch']) && is_string($_GET['ch']) ? trim($_GET['ch']) : '';
 $wkRaw = isset($_GET['wk']) && is_string($_GET['wk']) ? trim($_GET['wk']) : '';
+$jhRaw = isset($_GET['jh']) && is_string($_GET['jh']) ? trim($_GET['jh']) : '';
 
 $bounds = periodBounds($ym);
 $periodStart = $bounds['period_start'];
@@ -620,6 +638,16 @@ foreach ($companyMap as $date => $name) {
     if (!isset($holidayMap[$date])) {
         $holidayMap[$date] = $name;
         $companySet[$date] = true;
+    }
+}
+
+// 萬栄ジェット休業日（祝日・会社休業日でない日にだけ重ね、休みとしての扱いは会社休業日と同じ）
+$jetMap = inputJetHolidays($_GET, $appWarnings);
+$jetSet = [];
+foreach ($jetMap as $date => $name) {
+    if (!isset($holidayMap[$date])) {
+        $holidayMap[$date] = $name;
+        $jetSet[$date] = true;
     }
 }
 
@@ -715,12 +743,15 @@ div.mark{cursor:not-allowed}
   color:#fff;margin-top:2px;margin-right:2px;font-weight:700}
 .chip.hol{background:var(--hol)}
 .chip.comp{background:#059669}
+.chip.jet{background:#4f46e5}
 .chip.exc{background:#d97706}
 details.settings{flex-basis:100%}
 details.settings summary{cursor:pointer;font-weight:700;font-size:13px}
 .settings-body{display:flex;flex-wrap:wrap;gap:14px;align-items:center;margin-top:10px}
 .modal-tabs{display:flex;gap:8px;margin-bottom:10px}
 .modal-tabs button.active{background:var(--pri);border-color:var(--pri);color:#fff}
+.mini td.seljh{background:#4f46e5;color:#fff;font-weight:800}
+.mini td.seljh .hn{color:#c7d2fe}
 .mini td.selwk{background:#d97706;color:#fff;font-weight:800}
 .mini td.selwk .hn{color:#fde68a}
 .mini td.ng{background:#f1f5f9;color:#b6bec9;cursor:not-allowed}
@@ -795,10 +826,13 @@ body.is-loading{cursor:progress}
       <?php endforeach; ?>
     </div>
     <details class="settings">
-      <summary>会社休業日・例外出勤日の設定（休業 <?= count($companyMap) ?>日／例外出勤 <?= count($wkMap) ?>日）</summary>
+      <summary>会社休業日・ジェット休業日・例外出勤日の設定（会社休業 <?= count($companyMap) ?>日／ジェット休業 <?= count($jetMap) ?>日／例外出勤 <?= count($wkMap) ?>日）</summary>
       <div class="settings-body">
         <label class="grp">会社休業日
           <input type="text" name="ch" value="<?= h($chRaw) ?>" size="36" placeholder="例: 2026-12-29〜2027-01-03, 2026-08-13">
+        </label>
+        <label class="grp">ジェット休業日
+          <input type="text" name="jh" value="<?= h($jhRaw) ?>" size="30" placeholder="例: 2026-12-30〜2027-01-02, 2027-01-07">
         </label>
         <label class="grp">例外出勤日（土日）
           <input type="text" name="wk" value="<?= h($wkRaw) ?>" size="30" placeholder="例: 2026-12-26, 2027-01-09">
@@ -819,7 +853,7 @@ body.is-loading{cursor:progress}
       <div class="d"><?= h($periodStart->format('n/j')) ?>〜<?= h($periodEnd->format('n/j')) ?><br>本日以降の残り: <b><?= $remainDays ?></b> 日</div>
     </div>
     <div class="card">
-      <div class="t">所定労働日数（平日−祝日）</div>
+      <div class="t">営業日数（平日−祝日−休業＋例外出勤）</div>
       <div class="v"><?= $stats['scheduled'] ?><span class="u"> 日</span></div>
       <div class="d">本日からの残り: <b><?= $remainSched ?></b> 日<br>※参考値（差分計算には使用しません）</div>
     </div>
@@ -898,8 +932,8 @@ body.is-loading{cursor:progress}
   <!-- ===== カレンダー ===== -->
   <div class="months">
     <?php
-    echo renderMonth($dispStart, $periodStart, $periodEnd, $records, $holidayMap, $ym, $wdSet, $overrideState, $todayStr, $companySet, $chRaw, $workExceptionSet, $wkRaw),
-         renderMonth($monthStart, $periodStart, $periodEnd, $records, $holidayMap, $ym, $wdSet, $overrideState, $todayStr, $companySet, $chRaw, $workExceptionSet, $wkRaw);
+    echo renderMonth($dispStart, $periodStart, $periodEnd, $records, $holidayMap, $ym, $wdSet, $overrideState, $todayStr, $companySet, $chRaw, $workExceptionSet, $wkRaw, $jetSet, $jhRaw),
+         renderMonth($monthStart, $periodStart, $periodEnd, $records, $holidayMap, $ym, $wdSet, $overrideState, $todayStr, $companySet, $chRaw, $workExceptionSet, $wkRaw, $jetSet, $jhRaw);
     ?>
   </div>
 
@@ -911,6 +945,7 @@ body.is-loading{cursor:progress}
     <span><span class="sw" style="background:repeating-linear-gradient(45deg,#f8fafc,#f8fafc 3px,#eef1f6 3px,#eef1f6 6px);border:1px solid var(--line)"></span>計算対象外</span>
     <span><span class="chip hol">祝日名</span>日本の祝日</span>
     <span><span class="chip comp">会社休業日</span>会社休業日</span>
+    <span><span class="chip jet">ジェット休業日</span>萬栄ジェット休業日</span>
     <span><span class="chip exc">例外出勤</span>例外出勤日（土日だが所定労働日に算入）</span>
     <span><span class="chip now">本日</span>今日</span>
   </div>
@@ -930,7 +965,7 @@ body.is-loading{cursor:progress}
     <div class="modal-backdrop" data-ch-close></div>
     <div class="modal-panel">
       <div class="modal-head">
-        <b>会社休業日・例外出勤日を選ぶ</b>
+        <b>会社休業日・ジェット休業日・例外出勤日を選ぶ</b>
         <span class="modal-nav">
           <button type="button" id="ch-prev">« 前の月</button>
           <button type="button" id="ch-next">次の月 »</button>
@@ -938,6 +973,7 @@ body.is-loading{cursor:progress}
       </div>
       <div class="modal-tabs">
         <button type="button" id="ch-tab-ch" class="active">会社休業日</button>
+        <button type="button" id="ch-tab-jh">ジェット休業日</button>
         <button type="button" id="ch-tab-wk">例外出勤日（土日）</button>
       </div>
       <div class="modal-presets" id="ch-presets">
@@ -953,7 +989,7 @@ body.is-loading{cursor:progress}
           <button type="button" id="ch-apply" class="primary">決定</button>
         </span>
       </div>
-      <p class="hint">日をクリックするとON/OFFが切り替わります。会社休業日タブでは祝日名が出ている日も選べますが、元々休み数に算入されるため二重にはなりません。例外出勤日タブでは、土日で祝日・会社休業日でない日だけが選べます（平日と祝日はグレー表示で選択不可）。同じ日を両方には指定できません（後から選んだ側が優先されます）。</p>
+      <p class="hint">日をクリックするとON/OFFが切り替わります。会社休業日・ジェット休業日タブでは祝日名が出ている日も選べますが、元々休み数に算入されるため二重にはなりません。例外出勤日タブでは、土日で祝日・休業日でない日だけが選べます（平日と祝日はグレー表示で選択不可）。同じ日を複数には指定できません（後から選んだ側が優先されます）。</p>
     </div>
   </div>
 </div>
@@ -1055,8 +1091,9 @@ body.is-loading{cursor:progress}
      選択状態はポップアップ内のJSだけで持ち、「決定」で ch 入力欄へ
      書き戻して change を発火させる（サーバー側の処理は従来どおり）。 */
   var chSel = null;   // 会社休業日の選択集合
+  var jhSel = null;   // ジェット休業日の選択集合
   var wkSel = null;   // 例外出勤日の選択集合
-  var chMode = "ch";  // 編集中のタブ（"ch" | "wk"）
+  var chMode = "ch";  // 編集中のタブ（"ch" | "jh" | "wk"）
   var chCursor = null;
 
   function chPad(n) { return (n < 10 ? "0" : "") + n; }
@@ -1098,7 +1135,7 @@ body.is-loading{cursor:progress}
     flush();
     return out.join(", ");
   }
-  function chActiveSet() { return chMode === "wk" ? wkSel : chSel; }
+  function chActiveSet() { return chMode === "wk" ? wkSel : (chMode === "jh" ? jhSel : chSel); }
   function chBlocked(ds, dow, hol) {
     // 例外出勤日にできるのは「土日 かつ 祝日・会社休業日でない日」だけ
     if (chMode !== "wk") return false;
@@ -1107,13 +1144,15 @@ body.is-loading{cursor:progress}
   }
   function chRender() {
     var box = document.getElementById("ch-months");
-    if (!box || !chCursor || !chSel || !wkSel) return;
+    if (!box || !chCursor || !chSel || !jhSel || !wkSel) return;
     var hol = {};
     var modal = document.getElementById("ch-modal");
     try { hol = JSON.parse(modal.getAttribute("data-holidays") || "{}"); } catch (e) { hol = {}; }
     var tabCh = document.getElementById("ch-tab-ch");
+    var tabJh = document.getElementById("ch-tab-jh");
     var tabWk = document.getElementById("ch-tab-wk");
     if (tabCh) tabCh.className = chMode === "ch" ? "active" : "";
+    if (tabJh) tabJh.className = chMode === "jh" ? "active" : "";
     if (tabWk) tabWk.className = chMode === "wk" ? "active" : "";
     var presets = document.getElementById("ch-presets");
     if (presets) presets.style.display = chMode === "ch" ? "" : "none";
@@ -1131,11 +1170,12 @@ body.is-loading{cursor:progress}
         var ds = chFmt(y, mo, d);
         var dow = new Date(y, mo, d).getDay();
         var cls = [];
-        if (sel[ds]) cls.push(chMode === "wk" ? "selwk" : "sel");
+        if (sel[ds]) cls.push(chMode === "wk" ? "selwk" : (chMode === "jh" ? "seljh" : "sel"));
         if (chBlocked(ds, dow, hol)) cls.push("ng");
         if (dow === 0) cls.push("sun");
         if (dow === 6) cls.push("sat");
-        var name = (hol[ds] && (chMode === "wk" || hol[ds] !== "会社休業日")) ? '<div class="hn">' + chEsc(hol[ds]) + "</div>" : "";
+        var hideName = chMode === "ch" ? "会社休業日" : (chMode === "jh" ? "ジェット休業日" : null);
+        var name = (hol[ds] && hol[ds] !== hideName) ? '<div class="hn">' + chEsc(hol[ds]) + "</div>" : "";
         html += '<td class="' + cls.join(" ") + '" data-chday="' + ds + '"><div>' + d + "</div>" + name + "</td>";
         col++;
         if (col === 7 && d < lastDay) { html += "</tr><tr>"; col = 0; }
@@ -1144,16 +1184,19 @@ body.is-loading{cursor:progress}
       html += "</tr></table></div>";
     }
     box.innerHTML = html;
+    var modeLabel = chMode === "wk" ? "例外出勤日 " : (chMode === "jh" ? "ジェット休業日 " : "会社休業日 ");
     document.getElementById("ch-count").textContent =
-      "選択中: " + (chMode === "wk" ? "例外出勤日 " : "会社休業日 ") + Object.keys(sel).length + "日";
+      "選択中: " + modeLabel + Object.keys(sel).length + "日";
   }
   function chOpenPicker() {
     var modal = document.getElementById("ch-modal");
     if (!modal) return;
     try {
       var input = document.querySelector('input[name="ch"]');
+      var jhInput0 = document.querySelector('input[name="jh"]');
       var wkInput = document.querySelector('input[name="wk"]');
       chSel = chParse(input ? input.value : "");
+      jhSel = chParse(jhInput0 ? jhInput0.value : "");
       wkSel = chParse(wkInput ? wkInput.value : "");
       chMode = "ch";
       var ymInput = document.querySelector('input[name="ym"]');
@@ -1184,31 +1227,34 @@ body.is-loading{cursor:progress}
     if (!t || !t.closest) return;
     if (t.closest("#ch-open")) { ev.preventDefault(); chOpenPicker(); return; }
     if (t.closest("[data-ch-close]") || t.closest("#ch-cancel")) { chClosePicker(); return; }
-    if (!chSel || !wkSel) return;
+    if (!chSel || !jhSel || !wkSel) return;
     if (t.closest("#ch-tab-ch")) { chMode = "ch"; chRender(); return; }
+    if (t.closest("#ch-tab-jh")) { chMode = "jh"; chRender(); return; }
     if (t.closest("#ch-tab-wk")) { chMode = "wk"; chRender(); return; }
     if (t.closest("#ch-prev")) { chCursor = new Date(chCursor.getFullYear(), chCursor.getMonth() - 1, 1); chRender(); return; }
     if (t.closest("#ch-next")) { chCursor = new Date(chCursor.getFullYear(), chCursor.getMonth() + 1, 1); chRender(); return; }
     if (t.closest("#ch-clear")) {
-      if (chMode === "wk") { wkSel = {}; } else { chSel = {}; }
+      if (chMode === "wk") { wkSel = {}; } else if (chMode === "jh") { jhSel = {}; } else { chSel = {}; }
       chRender(); return;
     }
     if (t.closest("#ch-add-nenmatsu")) {
       if (chMode !== "ch") return;
       var y = chCursor.getFullYear();
-      ["12-29", "12-30", "12-31"].forEach(function (md) { chSel[y + "-" + md] = true; delete wkSel[y + "-" + md]; });
-      ["01-01", "01-02", "01-03"].forEach(function (md) { chSel[(y + 1) + "-" + md] = true; delete wkSel[(y + 1) + "-" + md]; });
+      ["12-29", "12-30", "12-31"].forEach(function (md) { chSel[y + "-" + md] = true; delete wkSel[y + "-" + md]; delete jhSel[y + "-" + md]; });
+      ["01-01", "01-02", "01-03"].forEach(function (md) { chSel[(y + 1) + "-" + md] = true; delete wkSel[(y + 1) + "-" + md]; delete jhSel[(y + 1) + "-" + md]; });
       chRender(); return;
     }
     if (t.closest("#ch-add-obon")) {
       if (chMode !== "ch") return;
       var y2 = chCursor.getFullYear();
-      ["08-13", "08-14", "08-15"].forEach(function (md) { chSel[y2 + "-" + md] = true; delete wkSel[y2 + "-" + md]; });
+      ["08-13", "08-14", "08-15"].forEach(function (md) { chSel[y2 + "-" + md] = true; delete wkSel[y2 + "-" + md]; delete jhSel[y2 + "-" + md]; });
       chRender(); return;
     }
     if (t.closest("#ch-apply")) {
       var input = document.querySelector('input[name="ch"]');
+      var jhInput = document.querySelector('input[name="jh"]');
       var wkInput = document.querySelector('input[name="wk"]');
+      if (jhInput) jhInput.value = chSerialize(jhSel);
       if (wkInput) wkInput.value = chSerialize(wkSel);
       if (input) {
         input.value = chSerialize(chSel);
@@ -1225,9 +1271,13 @@ body.is-loading{cursor:progress}
       var dow = new Date(+ds.slice(0, 4), +ds.slice(5, 7) - 1, +ds.slice(8, 10)).getDay();
       if (chBlocked(ds, dow, hol)) return;
       var sel = chActiveSet();
-      var other = chMode === "wk" ? chSel : wkSel;
-      if (sel[ds]) { delete sel[ds]; } else { sel[ds] = true; delete other[ds]; }
-      if (chMode === "wk") { wkSel = sel; } else { chSel = sel; }
+      if (sel[ds]) { delete sel[ds]; } else {
+        sel[ds] = true;
+        if (sel !== chSel) delete chSel[ds];
+        if (sel !== jhSel) delete jhSel[ds];
+        if (sel !== wkSel) delete wkSel[ds];
+      }
+      if (chMode === "wk") { wkSel = sel; } else if (chMode === "jh") { jhSel = sel; } else { chSel = sel; }
       chRender();
     }
   });
