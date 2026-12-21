@@ -460,8 +460,17 @@ function aggregateStats(array $records, array $wdSet, string $todayStr): array
         $stats['wd_occ_selected'] += $stats['wd_occ'][$w]['total'];
     }
 
-    // ★ 差分: 休み数 − 指定曜日出現数 −（振替休日がある場合のみその日数を減算）
-    $stats['diff'] = $stats['rest_total'] - $stats['wd_occ_selected'] - $stats['attend_comp'];
+    // 指定曜日（平日）に祝日・会社休業日が重なる日は、土日に会社休業日が
+    // 重なる場合と同じく差分へは数えない（元々その曜日の休みのため）。
+    $stats['overlap'] = 0;
+    foreach ($records as $rec) {
+        if (!empty($rec['is_holiday']) && $rec['weekday'] <= 5 && isset($wdSet[$rec['weekday']])) {
+            $stats['overlap']++;
+        }
+    }
+
+    // ★ 差分: 休み数 − 指定曜日出現数 −（振替休日がある場合のみその日数を減算）− 指定曜日の祝日・会社休業
+    $stats['diff'] = $stats['rest_total'] - $stats['wd_occ_selected'] - $stats['attend_comp'] - $stats['overlap'];
 
     return $stats;
 }
@@ -840,6 +849,9 @@ body.is-loading{cursor:progress}
       <div class="d">計算式: <?= $stats['rest_total'] ?> − <?= $stats['wd_occ_selected'] ?>
         <?php if ($stats['attend_comp'] > 0): ?>
           − <?= $stats['attend_comp'] ?>（振替休日）
+        <?php endif; ?>
+        <?php if (!empty($stats['overlap'])): ?>
+          − <?= $stats['overlap'] ?>（指定曜日の祝日・会社休業）
         <?php endif; ?>
         <?= $wdSet === [] ? '（曜日未指定）' : '' ?><br>振替休日がある場合のみ差分から減算</div>
     </div>
